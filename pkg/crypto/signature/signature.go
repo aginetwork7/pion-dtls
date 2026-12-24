@@ -16,6 +16,9 @@ const (
 	RSA       Algorithm = 1
 	ECDSA     Algorithm = 3
 	Ed25519   Algorithm = 7
+	// MLDSA87 is the low byte of SignatureScheme 0x0906 (mldsa87, DTLS 1.3 only).
+	// Deliberately absent from Algorithms() so it only parses as part of 0x0906.
+	MLDSA87 Algorithm = 6
 
 	// RSA-PSS (DTLS 1.3 only) - full SignatureScheme values
 	// https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-signaturescheme

@@ -9,6 +9,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	cryptoelliptic "crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -141,8 +142,8 @@ func validateHandshakeSignatureScheme(
 	hashAlgorithm hash.Algorithm,
 	signatureAlgorithm signature.Algorithm,
 ) error {
-	if _, ok := publicKey.(ed25519.PublicKey); ok {
-		if signatureAlgorithm == signature.Ed25519 && hashAlgorithm == hash.Ed25519 {
+	if intrinsic, ok := intrinsicSignatureScheme(publicKey, hashAlgorithm, signatureAlgorithm); intrinsic {
+		if ok {
 			return nil
 		}
 
@@ -166,6 +167,24 @@ func validateHandshakeSignatureScheme(
 	}
 
 	return dtlserrors.ErrInvalidSignatureAlgorithm
+}
+
+// intrinsicSignatureScheme reports whether publicKey signs the message itself
+// without a pre-hash (Ed25519, ML-DSA) and, if so, whether the scheme matches it.
+func intrinsicSignatureScheme(
+	publicKey crypto.PublicKey,
+	hashAlgorithm hash.Algorithm,
+	signatureAlgorithm signature.Algorithm,
+) (intrinsic, ok bool) {
+	switch key := publicKey.(type) {
+	case ed25519.PublicKey:
+		return true, signatureAlgorithm == signature.Ed25519 && hashAlgorithm == hash.Ed25519
+	case *mldsa.PublicKey:
+		return true, signatureAlgorithm == signature.MLDSA87 && hashAlgorithm == hash.MLDSA &&
+			key.Parameters() == mldsa.MLDSA87()
+	default:
+		return false, false
+	}
 }
 
 // GenerateKeySignature signs a key exchange message.
@@ -226,7 +245,10 @@ func GenerateCertificateVerify(handshakeBodies []byte, signer crypto.Signer, has
 	if err := validateHandshakeSignatureScheme(signer.Public(), hashAlgorithm, signatureAlgorithm); err != nil {
 		return nil, err
 	}
-	if _, ok := signer.Public().(ed25519.PublicKey); ok {
+	switch signer.Public().(type) {
+	case ed25519.PublicKey, *mldsa.PublicKey:
+		// ML-DSA in (D)TLS 1.3 signs the whole input with an empty context
+		// (draft-ietf-tls-mldsa); crypto/mldsa does exactly that for crypto.Hash(0).
 		// https://pkg.go.dev/crypto/ed25519#PrivateKey.Sign
 		// Sign signs the given message with priv. Ed25519 performs two passes over
 		// messages to be signed and therefore cannot handle pre-hashed messages.
@@ -285,6 +307,8 @@ func verifyCertificateSignature(message, remoteKeySignature []byte, hashAlgorith
 		}
 
 		return nil
+	case *mldsa.PublicKey:
+		return verifyMLDSACertificateSignature(pubKey, message, remoteKeySignature)
 	case *ecdsa.PublicKey:
 		return verifyECDSACertificateSignature(pubKey, message, remoteKeySignature, hashAlgorithm)
 	case *rsa.PublicKey:
@@ -302,6 +326,9 @@ func validateVersionedSignatureScheme(key crypto.PublicKey, hashAlgorithm hash.A
 		if publicKey, ok := key.(*ecdsa.PublicKey); ok && !matchesECDSACurve13(publicKey, hashAlgorithm) {
 			return dtlserrors.ErrInvalidSignatureAlgorithm
 		}
+	} else if signatureAlgorithm == signature.MLDSA87 {
+		// draft-ietf-tls-mldsa: ML-DSA must not be used before (D)TLS 1.3.
+		return dtlserrors.ErrInvalidSignatureAlgorithm
 	}
 
 	return validateHandshakeSignatureScheme(key, hashAlgorithm, signatureAlgorithm)
@@ -311,6 +338,16 @@ func matchesECDSACurve13(key *ecdsa.PublicKey, hashAlgorithm hash.Algorithm) boo
 	return (key.Curve == cryptoelliptic.P256() && hashAlgorithm == hash.SHA256) ||
 		(key.Curve == cryptoelliptic.P384() && hashAlgorithm == hash.SHA384) ||
 		(key.Curve == cryptoelliptic.P521() && hashAlgorithm == hash.SHA512)
+}
+
+// verifyMLDSACertificateSignature verifies pure ML-DSA over the message with an
+// empty context, as draft-ietf-tls-mldsa requires.
+func verifyMLDSACertificateSignature(pubKey *mldsa.PublicKey, message, remoteKeySignature []byte) error {
+	if err := mldsa.Verify(pubKey, message, remoteKeySignature, nil); err != nil {
+		return dtlserrors.ErrKeySignatureMismatch
+	}
+
+	return nil
 }
 
 func verifyRSACertificateSignature(pubKey *rsa.PublicKey, message, remoteKeySignature []byte, hashAlgorithm hash.Algorithm, signatureAlgorithm signature.Algorithm) error {

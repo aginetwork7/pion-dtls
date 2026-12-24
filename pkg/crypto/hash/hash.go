@@ -26,6 +26,10 @@ const (
 	SHA384  Algorithm = 5
 	SHA512  Algorithm = 6
 	Ed25519 Algorithm = 8
+	// MLDSA is the high byte of SignatureScheme 0x0906 (mldsa87, draft-ietf-tls-mldsa):
+	// ML-DSA signs the message itself, there is no pre-hash. Deliberately absent from
+	// Algorithms() so it only parses as part of the full 0x0906 scheme.
+	MLDSA Algorithm = 9
 )
 
 // String makes hashAlgorithm printable.
