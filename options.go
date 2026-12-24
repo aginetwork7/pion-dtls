@@ -9,7 +9,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/fips140"
-	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,6 +24,7 @@ import (
 	dtlsconfig "github.com/pion/dtls/v4/internal/config"
 	"github.com/pion/dtls/v4/internal/ech"
 	dtlserrors "github.com/pion/dtls/v4/internal/errors"
+	"github.com/pion/dtls/v4/internal/mldsasig"
 	dtlsnet "github.com/pion/dtls/v4/internal/net"
 	dtlsstate "github.com/pion/dtls/v4/internal/state"
 	"github.com/pion/dtls/v4/internal/util"
@@ -201,6 +201,7 @@ func WithCustomCipherSuites(fn func() []cryptosuite.Suite) Option {
 // For functional options, an explicitly empty slice is not allowed.
 // ML-DSA-87 (signaturehash.SchemeMLDSA87, DTLS 1.3 only) is never in the default
 // list: include it here to offer/accept it and to allow ML-DSA-87 certificates.
+// Builds with Go older than 1.27 have no crypto/mldsa and reject it.
 func WithSignatureSchemes(schemes ...tls.SignatureScheme) Option {
 	return sliceOption(func(c *dtlsConfig) *[]tls.SignatureScheme { return &c.SignatureSchemes }, schemes, dtlserrors.ErrEmptySignatureSchemes)
 }
@@ -1090,18 +1091,17 @@ const (
 )
 
 func validateCertificateKey(publicKey crypto.PublicKey, signatureSchemes []tls.SignatureScheme) error {
-	switch key := publicKey.(type) {
+	switch publicKey.(type) {
 	case ed25519.PublicKey, *ecdsa.PublicKey, *rsa.PublicKey:
 		return nil
-	case *mldsa.PublicKey:
-		// Opt-in only (pion/dtls#1312): without an explicit 0x0906 the default
-		// configuration rejects ML-DSA keys exactly as before.
-		if key.Parameters() != mldsa.MLDSA87() || !slices.Contains(signatureSchemes, signaturehash.SchemeMLDSA87) {
-			return dtlserrors.ErrInvalidPrivateKey
+	default:
+		// ML-DSA is opt-in only (pion/dtls#1312): without an explicit 0x0906 the
+		// default configuration rejects ML-DSA keys exactly as before.
+		_, is87 := mldsasig.Inspect(publicKey)
+		if is87 && slices.Contains(signatureSchemes, signaturehash.SchemeMLDSA87) {
+			return nil
 		}
 
-		return nil
-	default:
 		return dtlserrors.ErrInvalidPrivateKey
 	}
 }

@@ -6,7 +6,6 @@ package handshakecrypto_test
 import (
 	"crypto/ecdsa"
 	cryptoelliptic "crypto/elliptic"
-	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -418,33 +417,4 @@ func TestValidateCertificateSignatureAlgorithms(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestMLDSA87CertificateVerify(t *testing.T) {
-	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
-	require.NoError(t, err)
-	template := &x509.Certificate{SerialNumber: big.NewInt(1)}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
-	require.NoError(t, err)
-	certificates := [][]byte{der}
-	transcript := []byte("transcript")
-
-	signed, err := dtlscrypto.GenerateCertificateVerify(transcript, key, hash.MLDSA, signature.MLDSA87)
-	require.NoError(t, err)
-	assert.Len(t, signed, mldsa.MLDSA87SignatureSize)
-	// draft-ietf-tls-mldsa: pure ML-DSA over the message with an empty context.
-	require.NoError(t, mldsa.Verify(key.PublicKey(), transcript, signed, nil))
-
-	assert.NoError(t, dtlscrypto.VerifyCertificateVerify(transcript, hash.MLDSA, signature.MLDSA87, signed, certificates, protocol.Version1_3))
-	assert.ErrorIs(t, dtlscrypto.VerifyCertificateVerify(transcript, hash.MLDSA, signature.MLDSA87, signed, certificates, protocol.Version1_2),
-		dtlserrors.ErrInvalidSignatureAlgorithm)
-	assert.ErrorIs(t, dtlscrypto.VerifyCertificateVerify([]byte("tampered"), hash.MLDSA, signature.MLDSA87, signed, certificates, protocol.Version1_3),
-		dtlserrors.ErrKeySignatureMismatch)
-	assert.ErrorIs(t, dtlscrypto.VerifyCertificateVerify(transcript, hash.SHA256, signature.ECDSA, signed, certificates, protocol.Version1_3),
-		dtlserrors.ErrInvalidSignatureAlgorithm)
-
-	key44, err := mldsa.GenerateKey(mldsa.MLDSA44())
-	require.NoError(t, err)
-	_, err = dtlscrypto.GenerateCertificateVerify(transcript, key44, hash.MLDSA, signature.MLDSA87)
-	assert.ErrorIs(t, err, dtlserrors.ErrInvalidSignatureAlgorithm)
 }

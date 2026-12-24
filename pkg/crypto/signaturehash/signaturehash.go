@@ -9,12 +9,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
-	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 
 	dtlserrors "github.com/pion/dtls/v4/internal/errors"
+	"github.com/pion/dtls/v4/internal/mldsasig"
 	"github.com/pion/dtls/v4/pkg/crypto/hash"
 	"github.com/pion/dtls/v4/pkg/crypto/signature"
 	"github.com/pion/dtls/v4/pkg/protocol"
@@ -113,10 +113,10 @@ func (a *Algorithm) isCompatible(signer crypto.Signer, is13 bool) bool {
 	case *rsa.PublicKey:
 		// RSA keys are compatible with both PKCS#1 v1.5 and PSS signatures
 		return a.Signature == signature.RSA || a.Signature.IsPSS()
-	case *mldsa.PublicKey:
-		return a.isMLDSA87() && key.Parameters() == mldsa.MLDSA87()
 	default:
-		return false
+		_, is87 := mldsasig.Inspect(key)
+
+		return a.isMLDSA87() && is87
 	}
 }
 
@@ -191,11 +191,13 @@ func fromNonRSACertificate(algorithm x509.SignatureAlgorithm) (Algorithm, error)
 		return Algorithm{Hash: hash.SHA512, Signature: signature.ECDSA}, nil
 	case x509.PureEd25519:
 		return Algorithm{Hash: hash.None, Signature: signature.Ed25519}, nil
-	case x509.MLDSA87:
-		return Algorithm{Hash: hash.MLDSA, Signature: signature.MLDSA87}, nil
 	case x509.ECDSAWithSHA1:
 		return Algorithm{Hash: hash.SHA1, Signature: signature.ECDSA}, nil
 	default:
+		if mldsasig.IsMLDSA87Certificate(algorithm) {
+			return Algorithm{Hash: hash.MLDSA, Signature: signature.MLDSA87}, nil
+		}
+
 		return Algorithm{}, dtlserrors.ErrInvalidSignatureAlgorithm
 	}
 }
@@ -205,6 +207,9 @@ func fromNonRSACertificate(algorithm x509.SignatureAlgorithm) (Algorithm, error)
 // TLS 1.3 PSS full uint16 schemes.
 func (a *Algorithm) Unmarshal(sigScheme tls.SignatureScheme) error {
 	if sigScheme == SchemeMLDSA87 {
+		if !mldsasig.Supported {
+			return dtlserrors.ErrMLDSAUnsupported
+		}
 		// Its bytes are not a hash/signature pair, so neither byte is in the
 		// generic tables; that keeps 0x09xx/0x..06 combinations rejected.
 		a.Hash, a.Signature = hash.MLDSA, signature.MLDSA87
