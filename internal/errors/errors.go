@@ -212,6 +212,7 @@ var (
 	ErrHandshakeMessageUnset     = stderrors.New("handshake message unset, unable to marshal")
 	ErrInvalidClientKeyExchange  = stderrors.New("unable to determine if ClientKeyExchange is a public key or PSK Identity")
 	ErrInvalidSignHashAlgorithm  = stderrors.New("invalid signature/hash algorithm")
+	ErrMLDSAUnsupported          = stderrors.New("ML-DSA signature schemes require building with Go 1.27 or later")
 	ErrCookieTooLong             = stderrors.New("cookie must not be longer than 255 bytes")
 	ErrInvalidExportedState      = stderrors.New("cannot restore an incomplete connection state")
 	ErrHandshakeCacheOverflow    = stderrors.New("handshake cache exceeded its memory limit")

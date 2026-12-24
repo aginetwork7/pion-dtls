@@ -14,10 +14,16 @@ import (
 	"crypto/x509"
 
 	dtlserrors "github.com/pion/dtls/v4/internal/errors"
+	"github.com/pion/dtls/v4/internal/mldsasig"
 	"github.com/pion/dtls/v4/pkg/crypto/hash"
 	"github.com/pion/dtls/v4/pkg/crypto/signature"
 	"github.com/pion/dtls/v4/pkg/protocol"
 )
+
+// SchemeMLDSA87 is the mldsa87 SignatureScheme (draft-ietf-tls-mldsa), DTLS 1.3 only.
+// It is opt-in (pion/dtls#1312): Algorithms() does not include it, so it is only
+// offered, accepted and selected when passed explicitly to WithSignatureSchemes.
+const SchemeMLDSA87 tls.SignatureScheme = 0x0906
 
 // Algorithm is a signature/hash algorithm pairs which may be used in
 // digital signatures.
@@ -91,7 +97,7 @@ func (a Algorithm) validForVersion(version protocol.Version) bool {
 		return false
 	}
 	if version != protocol.Version1_3 {
-		return !a.Signature.IsPSS()
+		return !a.Signature.IsPSS() && !a.isMLDSA87()
 	}
 
 	return a.Signature != signature.RSA && !a.Hash.Insecure() && a.Hash != hash.SHA224
@@ -108,8 +114,14 @@ func (a *Algorithm) isCompatible(signer crypto.Signer, is13 bool) bool {
 		// RSA keys are compatible with both PKCS#1 v1.5 and PSS signatures
 		return a.Signature == signature.RSA || a.Signature.IsPSS()
 	default:
-		return false
+		_, is87 := mldsasig.Inspect(key)
+
+		return a.isMLDSA87() && is87
 	}
+}
+
+func (a Algorithm) isMLDSA87() bool {
+	return a.Hash == hash.MLDSA && a.Signature == signature.MLDSA87
 }
 
 func (a Algorithm) matchesECDSACurve(key *ecdsa.PublicKey) bool {
@@ -182,6 +194,10 @@ func fromNonRSACertificate(algorithm x509.SignatureAlgorithm) (Algorithm, error)
 	case x509.ECDSAWithSHA1:
 		return Algorithm{Hash: hash.SHA1, Signature: signature.ECDSA}, nil
 	default:
+		if mldsasig.IsMLDSA87Certificate(algorithm) {
+			return Algorithm{Hash: hash.MLDSA, Signature: signature.MLDSA87}, nil
+		}
+
 		return Algorithm{}, dtlserrors.ErrInvalidSignatureAlgorithm
 	}
 }
@@ -190,6 +206,16 @@ func fromNonRSACertificate(algorithm x509.SignatureAlgorithm) (Algorithm, error)
 // This function handles both TLS 1.2 byte-split encoding and
 // TLS 1.3 PSS full uint16 schemes.
 func (a *Algorithm) Unmarshal(sigScheme tls.SignatureScheme) error {
+	if sigScheme == SchemeMLDSA87 {
+		if !mldsasig.Supported {
+			return dtlserrors.ErrMLDSAUnsupported
+		}
+		// Its bytes are not a hash/signature pair, so neither byte is in the
+		// generic tables; that keeps 0x09xx/0x..06 combinations rejected.
+		a.Hash, a.Signature = hash.MLDSA, signature.MLDSA87
+
+		return nil
+	}
 	if signature.Algorithm(sigScheme).IsPSS() {
 		// TLS 1.3 PSS scheme - full uint16 is the signature algorithm
 		a.Signature = signature.Algorithm(sigScheme)
